@@ -6,6 +6,11 @@ import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { assetUrl, cn } from '../../lib/utils';
 import {
+  resolveFullImageUrl,
+  resolveThumbnailUrl,
+  useMediaCdnManifest
+} from '../../lib/mediaCdn';
+import {
   Check,
   Plus,
   ChevronLeft,
@@ -47,7 +52,10 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
   onRemoveReference
 }) => {
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
+  const cdnManifest = useMediaCdnManifest();
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
 
   const expandButtonRef = useRef<HTMLButtonElement | null>(null);
   const exitFsButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -61,6 +69,8 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
   useEffect(() => {
     setSelectedImageIndex(0);
     setIsFullscreen(false);
+    setAutoplayBlocked(false);
+    setIsPlaying(false);
     if (videoRef.current) {
       videoRef.current.pause();
     }
@@ -69,17 +79,20 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
     }
   }, [project?.id, isOpen]);
 
-  // Pause active video when switching gallery items, entering/exiting fullscreen, or closing
+  // Pause active videos when modal is closed
   useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.pause();
+    if (!isOpen) {
+      if (videoRef.current) {
+        videoRef.current.pause();
+      }
+      if (fullscreenVideoRef.current) {
+        fullscreenVideoRef.current.pause();
+      }
+      setIsPlaying(false);
     }
-    if (fullscreenVideoRef.current) {
-      fullscreenVideoRef.current.pause();
-    }
-  }, [selectedImageIndex, isOpen, isFullscreen]);
+  }, [isOpen]);
 
-  // Fetch full gallery on-demand from Google Drive when modal is opened
+  // Fetch full gallery on-demand from existing Worker API when modal is opened
   useEffect(() => {
     let active = true;
     if (isOpen && project?.driveFolderId) {
@@ -92,19 +105,22 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
               const formatted: GalleryMediaItem[] = rawItems.map((item: any) => {
                 if (typeof item === 'string') {
                   const isVid = /\.(mp4|mov|webm|m4v|mkv|avi)(\?.*)?$/i.test(item);
+                  const fullUrl = item.startsWith('/api/portfolio/') ? `${PORTFOLIO_API_BASE}${item}` : item;
                   return {
-                    url: item,
+                    url: fullUrl,
                     type: isVid ? 'video' : 'image',
                     mimeType: isVid ? 'video/mp4' : 'image/jpeg'
                   };
                 }
                 const isVid = item.type === 'video' || item.mimeType?.startsWith('video/') || /\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(item.name || '');
+                const rawUrl = item.url || '';
+                const fullUrl = rawUrl.startsWith('/api/portfolio/') ? `${PORTFOLIO_API_BASE}${rawUrl}` : rawUrl;
                 return {
                   id: item.id,
                   name: item.name,
                   type: isVid ? 'video' : 'image',
                   mimeType: item.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
-                  url: item.url,
+                  url: fullUrl,
                   isSubfolder: item.isSubfolder || false,
                   subfolder: item.subfolder || null
                 };
@@ -142,8 +158,11 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
         id: m.id,
         name: m.name,
         type: m.type || (/\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(m.name || '') ? 'video' : 'image'),
-        mimeType: m.mimeType || (m.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+        mimeType: m.mimeType || (m.type === 'video' ? 'video/mp4' : 'image/webp'),
         url: m.url,
+        thumbUrl: m.thumbUrl,
+        originalUrl: m.originalUrl,
+        storagePath: m.storagePath,
         isSubfolder: m.isSubfolder || false,
         subfolder: m.subfolder || null
       }));
@@ -281,10 +300,48 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
     };
   }, [isOpen, hasItems, canGoPrev, canGoNext, isFullscreen, handlePrev, handleNext, handleCloseFullscreen]);
 
+  // Autoplay current active video slide silently; pause video when navigating away
+  useEffect(() => {
+    if (!isOpen || !currentItem || currentItem.type !== 'video') {
+      if (videoRef.current) videoRef.current.pause();
+      if (fullscreenVideoRef.current) fullscreenVideoRef.current.pause();
+      setAutoplayBlocked(false);
+      setIsPlaying(false);
+      return;
+    }
+
+    const targetVideo = isFullscreen ? fullscreenVideoRef.current : videoRef.current;
+    if (targetVideo) {
+      targetVideo.muted = true;
+      targetVideo.volume = 0;
+      const playPromise = targetVideo.play();
+      if (playPromise !== undefined) {
+        playPromise
+          .then(() => {
+            setAutoplayBlocked(false);
+            setIsPlaying(true);
+          })
+          .catch((err) => {
+            console.warn('[ProjectDetailModal] Autoplay blocked by browser policy:', err);
+            setAutoplayBlocked(true);
+            setIsPlaying(false);
+          });
+      }
+    }
+
+    return () => {
+      // Pause video when navigating away from this slide
+      if (videoRef.current) videoRef.current.pause();
+      if (fullscreenVideoRef.current) fullscreenVideoRef.current.pause();
+    };
+  }, [isOpen, selectedImageIndex, isFullscreen, currentItem?.url, currentItem?.type]);
+
   // Enforce silent playback for all videos (keeping audio disabled on play / seek / volumechange)
   const handleVideoPlay = useCallback((e: React.SyntheticEvent<HTMLVideoElement>) => {
     e.currentTarget.muted = true;
     e.currentTarget.volume = 0;
+    setIsPlaying(true);
+    setAutoplayBlocked(false);
   }, []);
 
   const handleVolumeChange = useCallback((e: React.SyntheticEvent<HTMLVideoElement>) => {
@@ -293,6 +350,41 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
       e.currentTarget.volume = 0;
     }
   }, []);
+
+  const handleVideoCanPlay = useCallback((e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const vid = e.currentTarget;
+    vid.muted = true;
+    vid.volume = 0;
+    const playPromise = vid.play();
+    if (playPromise !== undefined) {
+      playPromise
+        .then(() => {
+          setAutoplayBlocked(false);
+          setIsPlaying(true);
+        })
+        .catch((err) => {
+          console.warn('[ProjectDetailModal] Autoplay blocked by browser policy:', err);
+          setAutoplayBlocked(true);
+          setIsPlaying(false);
+        });
+    }
+  }, []);
+
+  const handleManualPlay = useCallback(() => {
+    const targetVideo = isFullscreen ? fullscreenVideoRef.current : videoRef.current;
+    if (targetVideo) {
+      targetVideo.muted = true;
+      targetVideo.volume = 0;
+      targetVideo.play()
+        .then(() => {
+          setAutoplayBlocked(false);
+          setIsPlaying(true);
+        })
+        .catch((err) => {
+          console.error('[ProjectDetailModal] Manual play error:', err);
+        });
+    }
+  }, [isFullscreen]);
 
   if (!project) return null;
 
@@ -421,15 +513,36 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                     key={currentItem.url}
                     src={assetUrl(currentItem.url)}
                     controls
+                    autoPlay
                     muted
                     playsInline
-                    preload="none"
+                    preload="auto"
+                    onCanPlay={handleVideoCanPlay}
                     onPlay={handleVideoPlay}
+                    onPause={() => setIsPlaying(false)}
+                    onPlaying={() => {
+                      setIsPlaying(true);
+                      setAutoplayBlocked(false);
+                    }}
                     onVolumeChange={handleVolumeChange}
                     className="max-w-full max-h-[55vh] rounded-md shadow-2xl bg-black"
                   >
                     Your browser does not support the video tag.
                   </video>
+
+                  {/* Fallback Play Button if browser blocks silent autoplay */}
+                  {autoplayBlocked && !isPlaying && (
+                    <button
+                      type="button"
+                      onClick={handleManualPlay}
+                      aria-label="Play video"
+                      title="Play video"
+                      className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center transition-all shadow-2xl hover:scale-105 backdrop-blur-xs cursor-pointer z-20 border border-white/20 focus:outline-none focus:ring-2 focus:ring-amber-400 group"
+                    >
+                      <Play className="w-8 h-8 fill-current translate-x-0.5 text-amber-400 group-hover:scale-110 transition-transform" />
+                    </button>
+                  )}
+
                   <div className="mt-2 flex items-center gap-1.5 text-[11px] text-neutral-400 font-mono">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
                     <span>Silent playback · Original video audio preserved</span>
@@ -437,9 +550,19 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                 </div>
               ) : (
                 <img
-                  src={assetUrl(currentItem.url)}
+                  key={currentItem.url}
+                  src={resolveFullImageUrl(currentItem.url, cdnManifest)}
                   alt={`${displayName} - Image ${safeIndex + 1} of ${totalItems}`}
+                  decoding="async"
                   className="max-w-full max-h-[60vh] object-contain shadow-2xl rounded-sm"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    const fallback = assetUrl(currentItem.url);
+                    if (fallback && img.dataset.fallbackUrl !== fallback && img.src !== fallback) {
+                      img.dataset.fallbackUrl = fallback;
+                      img.src = fallback;
+                    }
+                  }}
                 />
               )}
 
@@ -516,9 +639,19 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                   </div>
                 ) : (
                   <img
-                    src={assetUrl(item.url)}
+                    src={resolveThumbnailUrl(item.url, cdnManifest)}
                     alt={`Thumbnail ${i + 1}`}
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-full object-cover"
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      const fallback = assetUrl(item.url);
+                      if (fallback && img.dataset.fallbackUrl !== fallback && img.src !== fallback) {
+                        img.dataset.fallbackUrl = fallback;
+                        img.src = fallback;
+                      }
+                    }}
                   />
                 )}
               </button>
@@ -605,15 +738,35 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                       key={`fs-${currentItem.url}`}
                       src={assetUrl(currentItem.url)}
                       controls
+                      autoPlay
                       muted
                       playsInline
-                      preload="none"
+                      preload="auto"
+                      onCanPlay={handleVideoCanPlay}
                       onPlay={handleVideoPlay}
+                      onPause={() => setIsPlaying(false)}
+                      onPlaying={() => {
+                        setIsPlaying(true);
+                        setAutoplayBlocked(false);
+                      }}
                       onVolumeChange={handleVolumeChange}
                       className="max-w-full max-h-[75vh] object-contain shadow-2xl rounded-md bg-black"
                     >
                       Your browser does not support the video tag.
                     </video>
+
+                    {/* Fallback Play Button if browser blocks silent autoplay */}
+                    {autoplayBlocked && !isPlaying && (
+                      <button
+                        type="button"
+                        onClick={handleManualPlay}
+                        aria-label="Play video"
+                        title="Play video"
+                        className="absolute inset-0 m-auto w-20 h-20 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center transition-all shadow-2xl hover:scale-105 backdrop-blur-xs cursor-pointer z-20 border border-white/20 focus:outline-none focus:ring-2 focus:ring-amber-400 group"
+                      >
+                        <Play className="w-10 h-10 fill-current translate-x-0.5 text-amber-400 group-hover:scale-110 transition-transform" />
+                      </button>
+                    )}
                     <p className="mt-2 text-xs font-mono text-neutral-400 flex items-center gap-1.5">
                       <VolumeX className="w-3.5 h-3.5 text-amber-400" />
                       Silent playback active · Audio track intact
@@ -621,9 +774,19 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                   </div>
                 ) : (
                   <img
-                    src={assetUrl(currentItem.url)}
+                    key={`fs-${currentItem.url}`}
+                    src={resolveFullImageUrl(currentItem.url, cdnManifest)}
                     alt={`${displayName} - Fullscreen view ${safeIndex + 1} of ${totalItems}`}
+                    decoding="async"
                     className="max-w-full max-h-full w-auto h-auto object-contain shadow-2xl rounded-sm transition-transform duration-200 select-none"
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      const fallback = assetUrl(currentItem.url);
+                      if (fallback && img.dataset.fallbackUrl !== fallback && img.src !== fallback) {
+                        img.dataset.fallbackUrl = fallback;
+                        img.src = fallback;
+                      }
+                    }}
                   />
                 )}
 
@@ -688,9 +851,19 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                         </div>
                       ) : (
                         <img
-                          src={assetUrl(item.url)}
+                          src={resolveThumbnailUrl(item.url, cdnManifest)}
                           alt={`Thumbnail ${i + 1}`}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover"
+                          onError={(e) => {
+                            const img = e.currentTarget;
+                            const fallback = assetUrl(item.url);
+                            if (fallback && img.dataset.fallbackUrl !== fallback && img.src !== fallback) {
+                              img.dataset.fallbackUrl = fallback;
+                              img.src = fallback;
+                            }
+                          }}
                         />
                       )}
                     </button>

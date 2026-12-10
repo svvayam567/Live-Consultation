@@ -62,6 +62,9 @@ export function assetUrl(path: string): string {
   if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:')) {
     return path;
   }
+  if (path.startsWith('/api/portfolio/')) {
+    return `https://svvayam-project-explorer-api.ringed-thief.workers.dev${path}`;
+  }
   const clean = path.startsWith('/') ? path.slice(1) : path;
   return `${import.meta.env.BASE_URL}${clean}`;
 }

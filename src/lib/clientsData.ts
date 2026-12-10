@@ -29,67 +29,114 @@ function findFolderCoverSeed(project: ClientProject) {
   return null;
 }
 
+function formatIndianRupees(num: number): string {
+  const rounded = Math.round(num);
+  const str = String(rounded);
+  if (str.length <= 3) return `₹${str}`;
+  const lastThree = str.slice(-3);
+  const rest = str.slice(0, -3);
+  const formattedRest = rest.replace(/\B(?=(\d{2})+(?!\d))/g, ',');
+  return `₹${formattedRest},${lastThree}`;
+}
+
+export function formatInrPriceDisplay(rawValue: unknown): string {
+  if (rawValue === null || rawValue === undefined) return '';
+  const trimmed = String(rawValue).trim();
+  if (!trimmed) return '';
+
+  // Pure numeric value (with optional commas/spaces): format as INR (e.g. "499107" -> "₹4,99,107")
+  if (/^\d[\d,\s]*(\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed.replace(/[\s,]/g, ''));
+    if (!Number.isFinite(num) || num <= 0) return '';
+    return formatIndianRupees(num);
+  }
+
+  // Hide explicit zero variants
+  if (/^(₹|rs\.?|inr)?\s*0(\.0+)?$/i.test(trimmed)) {
+    return '';
+  }
+
+  // Preserve Sheet wording and currency (e.g., ranges, "onwards", pre-formatted currency)
+  return trimmed;
+}
+
 export function getProjectPriority(p: ClientProject): 1 | 2 | 3 {
   if (p.priority === 1 || p.priority === 2 || p.priority === 3) return p.priority;
   if (p.hasDedicatedOverview || p.hasOverview) return 1;
-  const photoCount = p.photoCount !== undefined 
-    ? p.photoCount 
+  const photoCount = p.photoCount !== undefined
+    ? p.photoCount
     : (p.media?.filter(m => m.type === 'image').length ?? (p.images?.length ?? (p.heroImg ? 1 : 0)));
   if (photoCount > 0) return 2;
   return 3;
 }
 
-function hydrateCatalogProjects(projects: ClientProject[], _apiBase: string): ClientProject[] {
+function hydrateCatalogProjects(projects: ClientProject[], apiBase: string): ClientProject[] {
   const hydrated = projects.map((p) => {
     const seed = findFolderCoverSeed(p);
-    if (!seed) return p;
 
-    const driveFolderId = p.driveFolderId || seed.folderId;
-    const priority = seed.priority || ((seed.hasDedicatedOverview || p.hasDedicatedOverview || p.hasOverview) ? 1 : ((seed.photoCount ?? seed.imageCount ?? 0) > 0 ? 2 : 3));
+    const priority = p.priority || seed?.priority || ((p.hasDedicatedOverview || p.hasOverview || seed?.hasDedicatedOverview) ? 1 : (((p.photoCount ?? p.imageCount ?? seed?.photoCount ?? seed?.imageCount ?? 0) > 0) ? 2 : 3));
     const hasDedicatedOverview = priority === 1;
 
-    let heroImg = p.heroImg;
-    let overviewImg = p.overviewImg;
+    const driveFolderId = p.driveFolderId || seed?.folderId;
 
-    if (priority === 1) {
-      // Priority 1: Overview image
-      overviewImg = seed.coverUrl || heroImg || null;
-      heroImg = overviewImg || '';
-    } else if (priority === 2) {
-      // Priority 2: LAST image in established natural filename/gallery order
-      heroImg = seed.coverUrl || heroImg || '';
-      overviewImg = null;
-    } else {
-      // Priority 3: no photos, heroImg empty to show clean placeholder
+    let heroImg = p.heroImg || seed?.coverUrl || '';
+    if (heroImg && heroImg.startsWith('/api/portfolio/')) {
+      heroImg = `${apiBase}${heroImg}`;
+    }
+
+    let overviewImg = p.overviewImg || (priority === 1 ? heroImg : null);
+    if (overviewImg && overviewImg.startsWith('/api/portfolio/')) {
+      overviewImg = `${apiBase}${overviewImg}`;
+    }
+
+    if (priority === 3) {
       heroImg = '';
       overviewImg = null;
     }
 
-    const images = (Array.isArray(p.images) && p.images.length > 0) ? p.images : (seed.galleryUrls || []);
+    let media = (Array.isArray(p.media) && p.media.length > 0) ? p.media : (seed?.media || []);
+    media = media.map(m => ({
+      ...m,
+      url: m.url.startsWith('/api/portfolio/') ? `${apiBase}${m.url}` : m.url
+    }));
+
+    const images = (Array.isArray(p.images) && p.images.length > 0)
+      ? p.images.map(img => img.startsWith('/api/portfolio/') ? `${apiBase}${img}` : img)
+      : (media.filter(m => m.type === 'image').map(m => m.url));
+
+    const photoCount = p.photoCount !== undefined ? p.photoCount : (seed?.photoCount ?? images.length);
+    const videoCount = p.videoCount !== undefined ? p.videoCount : (seed?.videoCount ?? media.filter(m => m.type === 'video').length);
+    const totalMediaCount = p.totalMediaCount !== undefined ? p.totalMediaCount : (seed?.totalMediaCount ?? media.length);
+    const displayPrice = formatInrPriceDisplay(p.displayPrice ?? p.rawPrice ?? '');
 
     return {
       ...p,
       driveFolderId,
+      displayPrice,
       priority,
       hasDedicatedOverview,
       hasOverview: hasDedicatedOverview,
       heroImg: priority === 3 ? '' : heroImg,
-      overviewImg,
+      overviewImg: priority === 1 ? overviewImg : null,
       images,
-      media: seed.media || [],
-      photoCount: seed.photoCount || (priority === 3 ? 0 : images.length),
-      videoCount: seed.videoCount || 0,
-      totalMediaCount: seed.totalMediaCount || images.length,
-      accessError: seed.accessError || null
+      media,
+      photoCount: priority === 3 ? 0 : photoCount,
+      videoCount,
+      totalMediaCount,
+      accessError: p.accessError || seed?.accessError || null
     };
   });
 
-  // 3-tier priority sort: Priority 1 first, Priority 2 second, Priority 3 third
-  // Within each tier, preserve curated order_index
   hydrated.sort((a, b) => {
     const pA = getProjectPriority(a);
     const pB = getProjectPriority(b);
     if (pA !== pB) return pA - pB;
+    if (pA === 3) {
+      const aHasVid = (a.videoCount ?? (a.media?.filter(m => m.type === 'video').length ?? 0)) > 0;
+      const bHasVid = (b.videoCount ?? (b.media?.filter(m => m.type === 'video').length ?? 0)) > 0;
+      if (aHasVid && !bHasVid) return -1;
+      if (!aHasVid && bHasVid) return 1;
+    }
     return (a.order_index ?? 9999) - (b.order_index ?? 9999);
   });
 
@@ -121,6 +168,8 @@ export interface ClientProject {
   widthCategory?: string;
   material: string;
   location: string;
+  displayPrice?: string;
+  rawPrice?: string;
   type: string;
   desc: string;
   status: string;
@@ -134,6 +183,7 @@ export interface ClientProject {
   images: string[];
   media?: GalleryMediaItem[];
   photoCount?: number;
+  imageCount?: number;
   videoCount?: number;
   totalMediaCount?: number;
   accessError?: string | null;
@@ -160,7 +210,7 @@ export interface CatalogApiResponse {
 
 let cachedClients: ClientProject[] | null = null;
 let lastFetchTimestamp = 0;
-const REVALIDATION_INTERVAL_MS = 60 * 1000; // 60-second periodic revalidation
+const REVALIDATION_INTERVAL_MS = 30 * 1000;
 
 export const PORTFOLIO_API_BASE = import.meta.env.VITE_PORTFOLIO_API_URL || 'https://svvayam-project-explorer-api.ringed-thief.workers.dev';
 
@@ -171,12 +221,11 @@ export const useClientsData = () => {
   const [pendingFolders, setPendingFolders] = useState<PendingFolder[]>([]);
   const isFetchingRef = useRef<boolean>(false);
 
-  // Fetch catalog from read-only backend endpoint (Cloudflare Worker -> Sheet + Drive)
   const fetchLiveCatalog = useCallback(async (isMounted: boolean, force = false) => {
     if (isFetchingRef.current) return;
     const now = Date.now();
-    if (!force && now - lastFetchTimestamp < 15000 && cachedClients && cachedClients.length > 0) {
-      return; // throttle quick successive focus triggers
+    if (!force && now - lastFetchTimestamp < 10000 && cachedClients && cachedClients.length > 0) {
+      return;
     }
 
     isFetchingRef.current = true;
@@ -188,9 +237,12 @@ export const useClientsData = () => {
     try {
       const apiEndpoint = `${PORTFOLIO_API_BASE}/api/portfolio/catalog${force ? '?refresh=true' : ''}`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000); // 12-second timeout
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
 
-      const res = await fetch(apiEndpoint, { signal: controller.signal });
+      const res = await fetch(apiEndpoint, {
+        signal: controller.signal,
+        cache: 'no-cache'
+      });
       clearTimeout(timeoutId);
 
       if (!res.ok) {
@@ -232,23 +284,19 @@ export const useClientsData = () => {
   useEffect(() => {
     let isMounted = true;
 
-    // 1. If memory cache already has valid data, use it immediately
     if (cachedClients && cachedClients.length > 0) {
       setClients(cachedClients);
       setLoading(false);
     }
 
-    // 2. Fetch live catalog directly from backend (Google Sheet + Drive)
     fetchLiveCatalog(isMounted);
 
-    // 3. Periodic 60-second revalidation while Project Explorer is open
     const intervalId = setInterval(() => {
       if (isMounted) {
         fetchLiveCatalog(isMounted);
       }
     }, REVALIDATION_INTERVAL_MS);
 
-    // 4. Revalidate whenever the user returns to the tab/window
     const handleFocus = () => {
       if (isMounted) fetchLiveCatalog(isMounted);
     };

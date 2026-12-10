@@ -4,6 +4,7 @@ import type { ClientProject } from '../../lib/clientsData';
 import { ProjectDetailModal } from './ProjectDetailModal';
 import type { SelectedReference } from '../../types/consultation';
 import { assetUrl, cn } from '../../lib/utils';
+import { resolveThumbnailUrl, useMediaCdnManifest } from '../../lib/mediaCdn';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { ViewToggle, type ViewMode } from '../ui/ViewToggle';
 import {
@@ -34,6 +35,7 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
   onRemoveReference
 }) => {
   const { clients, loading, error, refresh } = useClientsData();
+  const cdnManifest = useMediaCdnManifest();
   const [designFilter, setDesignFilter] = useState<'All' | 'Minimal' | 'Moderate' | 'Heavy'>('All');
   const [structureFilter, setStructureFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -87,6 +89,7 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
           (project.structureType && project.structureType.toLowerCase().includes(query)) ||
           (project.dimensions && project.dimensions.toLowerCase().includes(query)) ||
           (project.size && project.size.toLowerCase().includes(query)) ||
+          (project.displayPrice && project.displayPrice.toLowerCase().includes(query)) ||
           (project.desc && project.desc.toLowerCase().includes(query));
 
         return matchesDesign && matchesStructure && matchesSearch;
@@ -95,12 +98,18 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
         // 3-tier priority ordering:
         // Priority 1: Projects with a valid overview image come first
         // Priority 2: Projects with photos but no overview image come next
-        // Priority 3: Projects with no photos come last (with placeholder)
+        // Priority 3: Projects with no photos come last (with placeholder, completely empty projects last)
         // Within each priority group, preserve curated order_index
         const pA = getProjectPriority(a);
         const pB = getProjectPriority(b);
         if (pA !== pB) {
           return pA - pB;
+        }
+        if (pA === 3) {
+          const aHasVid = (a.videoCount ?? (a.media?.filter(m => m.type === 'video').length ?? 0)) > 0;
+          const bHasVid = (b.videoCount ?? (b.media?.filter(m => m.type === 'video').length ?? 0)) > 0;
+          if (aHasVid && !bHasVid) return -1;
+          if (!aHasVid && bHasVid) return 1;
         }
         const aOrder = a.order_index ?? 9999;
         const bOrder = b.order_index ?? 9999;
@@ -272,17 +281,20 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
       ) : viewMode === 'grid' ? (
         /* Grid View */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredClients.map((project) => {
-            const heroUrl = project.heroImg ? assetUrl(project.heroImg) : '';
-            const picked = heroUrl ? isSelected(heroUrl) : false;
+          {filteredClients.map((project, index) => {
+            const fallbackHeroUrl = project.heroImg ? assetUrl(project.heroImg) : '';
+            const heroUrl = project.heroImg ? resolveThumbnailUrl(project.heroImg, cdnManifest) : '';
+            const picked = fallbackHeroUrl ? (isSelected(fallbackHeroUrl) || isSelected(heroUrl)) : false;
             const displayName = project.name || 'Sanctum';
             const imageCount = project.totalMediaCount || (project.images ? project.images.length : (project.stages?.length || 0));
             const dimensionDisplay = project.dimensions || project.size;
             const tierBadge = project.designDetail || project.sizeLabel;
+            const priceDisplay = project.displayPrice ? project.displayPrice.trim() : '';
 
             return (
               <div
                 key={project.id}
+                data-project-id={project.sheetProjectId || project.id}
                 onClick={() => setActiveProject(project)}
                 className={cn(
                   "group bg-white rounded-[20px] border transition-all duration-300 overflow-hidden cursor-pointer flex flex-col shadow-[0_10px_30px_rgba(0,0,0,0.06)] hover:shadow-md hover:-translate-y-0.5",
@@ -297,11 +309,18 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                     <img
                       src={heroUrl}
                       alt={displayName}
-                      loading="lazy"
+                      loading={index < 3 ? 'eager' : 'lazy'}
+                      decoding="async"
                       className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                       onError={(e) => {
-                        (e.currentTarget as HTMLElement).style.display = 'none';
-                        const ph = e.currentTarget.nextElementSibling as HTMLElement | null;
+                        const img = e.currentTarget;
+                        if (fallbackHeroUrl && img.dataset.fallbackUrl !== fallbackHeroUrl && img.src !== fallbackHeroUrl) {
+                          img.dataset.fallbackUrl = fallbackHeroUrl;
+                          img.src = fallbackHeroUrl;
+                          return;
+                        }
+                        img.style.display = 'none';
+                        const ph = img.nextElementSibling as HTMLElement | null;
                         if (ph) ph.style.display = 'flex';
                       }}
                     />
@@ -310,7 +329,7 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                   {/* Clean Placeholder for empty, video-only, or access-issued projects */}
                   <div
                     className={cn(
-                      "w-full h-full flex flex-col items-center justify-center text-neutral-400 p-4 space-y-2 bg-[#F8F8F8]",
+                      "w-full h-full flex flex-col items-center justify-center text-neutral-400 p-4 pb-8 space-y-2 bg-[#F8F8F8]",
                       heroUrl ? "hidden" : "flex"
                     )}
                   >
@@ -355,19 +374,34 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                     )}
                   </div>
 
-                  {/* Bottom Image Overlay Details (Location & Dimensions) */}
-                  <div className="absolute bottom-3 left-3 right-3 text-white pointer-events-none flex items-center justify-between gap-2 text-[11px] font-sans">
+                  {/* Bottom Image Overlay Details (Location, Price & Dimensions) */}
+                  <div className="absolute bottom-3 left-3 right-3 text-white pointer-events-none flex items-end justify-between gap-2 text-[11px] font-sans">
                     {project.location ? (
-                      <div className="flex items-center space-x-1 text-white/90 truncate">
-                        <MapPin className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                      <div className={cn(
+                        "flex items-center space-x-1 min-w-0 flex-1 pb-0.5",
+                        heroUrl ? "text-white/90" : "text-neutral-600"
+                      )}>
+                        <MapPin className={cn("w-3.5 h-3.5 shrink-0", heroUrl ? "text-emerald-300" : "text-[#0E2A1C]")} />
                         <span className="truncate">{project.location}</span>
                       </div>
                     ) : <div />}
 
-                    {dimensionDisplay && (
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-xs text-white/90 shrink-0 border border-white/10">
-                        {dimensionDisplay}
-                      </span>
+                    {(priceDisplay || dimensionDisplay) && (
+                      <div className="flex flex-col items-end gap-1.5 shrink-0 max-w-[65%] sm:max-w-[60%]">
+                        {priceDisplay && (
+                          <span
+                            data-price-badge="true"
+                            className="font-mono text-[10px] sm:text-[11px] font-medium tracking-wide px-2.5 py-0.5 rounded-full bg-[#134E2E]/95 text-white border border-emerald-300/35 shadow-xs truncate max-w-full select-none pointer-events-none"
+                          >
+                            {priceDisplay}
+                          </span>
+                        )}
+                        {dimensionDisplay && (
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-xs text-white/90 shrink-0 border border-white/10 truncate max-w-full">
+                            {dimensionDisplay}
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -439,17 +473,20 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
       ) : (
         /* List View */
         <div className="space-y-3">
-          {filteredClients.map((project) => {
-            const heroUrl = project.heroImg ? assetUrl(project.heroImg) : '';
-            const picked = heroUrl ? isSelected(heroUrl) : false;
+          {filteredClients.map((project, index) => {
+            const fallbackHeroUrl = project.heroImg ? assetUrl(project.heroImg) : '';
+            const heroUrl = project.heroImg ? resolveThumbnailUrl(project.heroImg, cdnManifest) : '';
+            const picked = fallbackHeroUrl ? (isSelected(fallbackHeroUrl) || isSelected(heroUrl)) : false;
             const displayName = project.name || 'Sanctum';
             const imageCount = project.totalMediaCount || (project.images ? project.images.length : (project.stages?.length || 0));
             const dimensionDisplay = project.dimensions || project.size;
             const tierBadge = project.designDetail || project.sizeLabel;
+            const priceDisplay = project.displayPrice ? project.displayPrice.trim() : '';
 
             return (
               <div
                 key={project.id}
+                data-project-id={project.sheetProjectId || project.id}
                 onClick={() => setActiveProject(project)}
                 className={cn(
                   "group bg-white rounded-[16px] border p-3 sm:p-4 transition-all duration-200 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_4px_12px_rgba(0,0,0,0.04)] hover:shadow-md",
@@ -464,10 +501,18 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                       <img
                         src={heroUrl}
                         alt={displayName}
+                        loading={index < 8 ? 'eager' : 'lazy'}
+                        decoding="async"
                         className="w-full h-full object-cover"
                         onError={(e) => {
-                          (e.currentTarget as HTMLElement).style.display = 'none';
-                          const ph = e.currentTarget.nextElementSibling as HTMLElement | null;
+                          const img = e.currentTarget;
+                          if (fallbackHeroUrl && img.dataset.fallbackUrl !== fallbackHeroUrl && img.src !== fallbackHeroUrl) {
+                            img.dataset.fallbackUrl = fallbackHeroUrl;
+                            img.src = fallbackHeroUrl;
+                            return;
+                          }
+                          img.style.display = 'none';
+                          const ph = img.nextElementSibling as HTMLElement | null;
                           if (ph) ph.style.display = 'flex';
                         }}
                       />
@@ -484,13 +529,21 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                   </div>
 
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-sm sm:text-base font-serif font-semibold text-[#0A0A0A] truncate group-hover:underline">
                         {displayName}
                       </h3>
                       <span className="text-[10px] font-mono px-2 py-0.2 rounded-full bg-neutral-100 text-neutral-800 border border-neutral-200">
                         {tierBadge}
                       </span>
+                      {priceDisplay && (
+                        <span
+                          data-price-badge="true"
+                          className="text-[10px] font-mono font-medium px-2.5 py-0.5 rounded-full bg-[#134E2E] text-white border border-emerald-300/35 shrink-0 select-none pointer-events-none"
+                        >
+                          {priceDisplay}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-[#5C5C5C] font-sans">

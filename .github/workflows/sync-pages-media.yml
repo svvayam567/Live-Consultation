@@ -1,0 +1,113 @@
+name: Sync Project Explorer Media to Cloudflare Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build WebP manifest and check delta without deploying'
+        required: false
+        default: 'false'
+        type: string
+  # Schedule intentionally deferred until repository admin configures required auth:
+  # - GitHub Secret CLOUDFLARE_API_TOKEN (Pages:Edit)
+  # - Google WIF provider (or secret DRIVE_SERVICE_ACCOUNT_JSON) + CLOUDFLARE_ACCOUNT_ID
+  # Once configured, uncomment below to run every 30 minutes automatically:
+  # schedule:
+  #   - cron: '7,37 * * * *'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: pages-media-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PAGES_BASE_URL: https://svvayam-media-cdn.pages.dev
+      DRIVE_ROOT_FOLDER_ID: 1xHnnPOs56ip3g2NI-QH_pWnW3PUfv6xE
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Sharp dependency
+        working-directory: .github/scripts
+        run: npm ci --no-audit --no-fund
+
+      - name: Verify required credentials before sync
+        id: preflight
+        env:
+          HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+          HAS_WIF_SA: ${{ vars.GCP_SERVICE_ACCOUNT_EMAIL != '' }}
+          HAS_DRIVE_SA_SECRET: ${{ secrets.DRIVE_SERVICE_ACCOUNT_JSON != '' }}
+        run: |
+          if [ "$HAS_WIF_PROVIDER" = "true" ] && [ "$HAS_WIF_SA" = "true" ]; then
+            echo "drive_auth=wif" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_DRIVE_SA_SECRET" = "true" ]; then
+            echo "drive_auth=secret" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing Drive credentials (configure WIF vars or DRIVE_SERVICE_ACCOUNT_JSON secret)."
+            exit 1
+          fi
+
+          if [ "${{ inputs.dry_run }}" != "true" ]; then
+            if [ "$HAS_CF_TOKEN" != "true" ] || [ "$HAS_CF_ACCOUNT" != "true" ]; then
+              echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secret."
+              exit 1
+            fi
+          fi
+
+      - name: Authenticate to Google (Workload Identity Federation when enabled)
+        id: google_auth
+        if: steps.preflight.outputs.drive_auth == 'wif'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT_EMAIL }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
+
+      - name: Restore optional WebP acceleration cache
+        uses: actions/cache@v4
+        with:
+          path: .pages-cache
+          key: svvayam-pages-webp-${{ hashFiles('.github/scripts/sync_pages_media.mjs') }}
+          restore-keys: |
+            svvayam-pages-webp-
+
+      - name: Sync Drive images to Cloudflare Pages bundle
+        id: sync
+        env:
+          GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.google_auth.outputs.access_token }}
+          DRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.DRIVE_SERVICE_ACCOUNT_JSON }}
+        run: node .github/scripts/sync_pages_media.mjs
+
+      - name: Verify Cloudflare Pages Free plan file and size limits
+        if: steps.sync.outputs.CHANGES_DETECTED == 'true'
+        run: |
+          TOTAL_FILES="${{ steps.sync.outputs.TOTAL_PAGES_FILES }}"
+          if [ "$TOTAL_FILES" -gt 19500 ]; then
+            echo "::error::Pages Free file limit near/exceeded ($TOTAL_FILES / 20000)."
+            exit 1
+          fi
+          echo "Pages bundle verified: $TOTAL_FILES files (< 20,000 limit)."
+
+      - name: Deploy complete bundle to Cloudflare Pages (only on delta)
+        if: steps.sync.outputs.CHANGES_DETECTED == 'true' && inputs.dry_run != 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: .pages-dist
+          command: pages deploy . --project-name=svvayam-media-cdn --branch=main --commit-dirty=true
