@@ -370,17 +370,11 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                     <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent opacity-80 pointer-events-none" />
                   )}
 
-                  {/* Top Badges: Design Detail & Structure Type */}
-                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+                  {/* Top Badge: Design Detail Category only */}
+                  <div className="absolute top-3 left-3 flex items-center pointer-events-none">
                     <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-white/95 text-[#0A0A0A] border border-[#ECECEC] shadow-xs font-medium">
                       {tierBadge}
                     </span>
-
-                    {project.structureType && (
-                      <span className="text-[10px] font-mono tracking-wider px-2 py-0.5 rounded-full bg-[#0A0A0A]/90 text-white border border-white/10 shadow-xs truncate max-w-[140px]">
-                        {project.structureType}
-                      </span>
-                    )}
                   </div>
 
                   {/* Bottom Image Overlay Details (Location only) */}
@@ -430,17 +424,20 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#ECECEC] text-xs font-sans min-w-0">
+                  <div className="flex items-center justify-between gap-2.5 pt-2.5 border-t border-[#ECECEC] text-xs font-sans min-w-0">
                     {dimensionDisplay ? (
-                      <span className="font-mono text-[11px] text-[#5C5C5C] truncate min-w-0">
+                      <span className="font-mono text-[11px] text-[#5C5C5C] shrink-0 max-w-[55%] truncate">
                         {dimensionDisplay}
                       </span>
                     ) : (
                       <span />
                     )}
 
-                    <span className="text-[11px] font-medium text-[#0A0A0A] flex items-center gap-1 shrink-0 whitespace-nowrap group-hover:translate-x-0.5 transition-transform">
-                      View sanctum <ArrowUpRight className="w-3 h-3 text-[#0E2A1C]" />
+                    <span className="text-[11px] font-medium text-[#0A0A0A] flex items-center justify-end gap-1 min-w-0 flex-1 text-right group-hover:translate-x-0.5 transition-transform">
+                      {project.structureType && (
+                        <span className="leading-snug break-words">{project.structureType}</span>
+                      )}
+                      <ArrowUpRight className="w-3 h-3 text-[#0E2A1C] shrink-0" />
                     </span>
                   </div>
                 </div>
@@ -520,12 +517,6 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-[#5C5C5C] font-sans">
-                      {project.structureType && (
-                        <>
-                          <span className="font-medium text-[#0A0A0A]">{project.structureType}</span>
-                          <span>·</span>
-                        </>
-                      )}
                       {dimensionDisplay && (
                         <>
                           <span className="font-mono text-neutral-700">{dimensionDisplay}</span>
@@ -549,8 +540,9 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#ECECEC]">
-                  <span className="text-[11px] font-medium text-[#0A0A0A] flex items-center gap-1 whitespace-nowrap group-hover:translate-x-0.5 transition-transform">
-                    View sanctum <ArrowUpRight className="w-3 h-3 text-[#0E2A1C]" />
+                  <span className="text-[11px] font-medium text-[#0A0A0A] flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
+                    {project.structureType && <span>{project.structureType}</span>}
+                    <ArrowUpRight className="w-3 h-3 text-[#0E2A1C] shrink-0" />
                   </span>
 
                   {selectionMode && heroUrl && (
