@@ -195,3 +195,48 @@ export function resolveFullImageUrl(
 ): string {
   return resolveCdnVariant(rawUrl, 'webp', manifest);
 }
+
+/**
+ * Handles image loading failures cleanly:
+ * 1) Fall back from CDN WebP to the authorized Worker Drive proxy URL once.
+ * 2) Retry transient Worker/Drive errors with bounded backoff (600ms, 1500ms).
+ * 3) Invoke onGiveUp only after fallback and retries are exhausted.
+ */
+export function handleImageRetryAndFallback(
+  img: HTMLImageElement,
+  fallbackWorkerUrl: string,
+  onGiveUp?: (img: HTMLImageElement) => void
+): void {
+  if (!fallbackWorkerUrl) {
+    onGiveUp?.(img);
+    return;
+  }
+
+  if (img.dataset.fallbackUsed !== 'true' && img.src !== fallbackWorkerUrl) {
+    img.dataset.fallbackUsed = 'true';
+    img.dataset.retryCount = '0';
+    img.src = fallbackWorkerUrl;
+    return;
+  }
+
+  const retryCount = Number(img.dataset.retryCount || '0');
+  if (retryCount < 2) {
+    const nextRetry = retryCount + 1;
+    img.dataset.retryCount = String(nextRetry);
+    const delayMs = nextRetry === 1 ? 600 : 1500;
+    window.setTimeout(() => {
+      if (!img.isConnected) return;
+      try {
+        const u = new URL(fallbackWorkerUrl, window.location.origin);
+        u.searchParams.set('_r', String(nextRetry));
+        img.src = u.toString();
+      } catch {
+        const sep = fallbackWorkerUrl.includes('?') ? '&' : '?';
+        img.src = `${fallbackWorkerUrl}${sep}_r=${nextRetry}`;
+      }
+    }, delayMs);
+    return;
+  }
+
+  onGiveUp?.(img);
+}

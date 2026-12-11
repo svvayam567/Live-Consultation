@@ -6,6 +6,7 @@ import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { assetUrl, cn } from '../../lib/utils';
 import {
+  handleImageRetryAndFallback,
   resolveFullImageUrl,
   resolveThumbnailUrl,
   useMediaCdnManifest
@@ -92,14 +93,24 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
     }
   }, [isOpen]);
 
-  // Fetch full gallery on-demand from existing Worker API when modal is opened
+  // Fetch full gallery on-demand from Worker API with bounded retry
   useEffect(() => {
     let active = true;
-    if (isOpen && project?.driveFolderId) {
-      fetch(`${PORTFOLIO_API_BASE}/api/portfolio/gallery?folderId=${project.driveFolderId}&_t=${Date.now()}`)
-        .then(res => res.json())
-        .then(data => {
-          if (active) {
+    const folderId = project?.driveFolderId;
+    if (isOpen && folderId) {
+      (async () => {
+        for (let attempt = 1; attempt <= 2 && active; attempt++) {
+          try {
+            const res = await fetch(`${PORTFOLIO_API_BASE}/api/portfolio/gallery?folderId=${folderId}`);
+            if (!res.ok) {
+              if (res.status >= 500 && attempt < 2) {
+                await new Promise((r) => setTimeout(r, 500));
+                continue;
+              }
+              return;
+            }
+            const data = await res.json();
+            if (!active) return;
             const rawItems = Array.isArray(data.items) ? data.items : (Array.isArray(data.images) ? data.images : []);
             if (rawItems.length > 0) {
               const formatted: GalleryMediaItem[] = rawItems.map((item: any) => {
@@ -127,23 +138,40 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
               });
               setLiveGalleryItems(formatted);
             }
+            return;
+          } catch (err) {
+            if (attempt < 2 && active) {
+              await new Promise((r) => setTimeout(r, 500));
+              continue;
+            }
+            console.warn('[ProjectDetailModal] Gallery fetch error:', err);
           }
-        })
-        .catch(err => console.warn('[ProjectDetailModal] Gallery fetch error:', err));
+        }
+      })();
     } else {
       setLiveGalleryItems(null);
     }
     return () => { active = false; };
   }, [isOpen, project?.driveFolderId]);
 
-  // Single metadata line: Location · Structure Type · Dimensions (omits missing fields and separators)
+  // Single deduplicated metadata line: Location · Structure Type · Dimensions (no descriptions)
   const metaLine = React.useMemo(() => {
     if (!project) return '';
-    const parts = [
+    const seen = new Set<string>();
+    const rawParts = [
       project.location?.trim(),
       project.structureType?.trim(),
       (project.dimensions || project.size)?.trim()
-    ].filter(Boolean);
+    ];
+    const parts: string[] = [];
+    for (const part of rawParts) {
+      if (!part) continue;
+      const norm = part.toLowerCase();
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        parts.push(part);
+      }
+    }
     return parts.join(' · ');
   }, [project]);
 
@@ -556,12 +584,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                   decoding="async"
                   className="max-w-full max-h-[60vh] object-contain shadow-2xl rounded-sm"
                   onError={(e) => {
-                    const img = e.currentTarget;
-                    const fallback = assetUrl(currentItem.url);
-                    if (fallback && img.dataset.fallbackUrl !== fallback && img.src !== fallback) {
-                      img.dataset.fallbackUrl = fallback;
-                      img.src = fallback;
-                    }
+                    handleImageRetryAndFallback(e.currentTarget, assetUrl(currentItem.url));
                   }}
                 />
               )}
@@ -645,12 +668,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                     decoding="async"
                     className="w-full h-full object-cover"
                     onError={(e) => {
-                      const img = e.currentTarget;
-                      const fallback = assetUrl(item.url);
-                      if (fallback && img.dataset.fallbackUrl !== fallback && img.src !== fallback) {
-                        img.dataset.fallbackUrl = fallback;
-                        img.src = fallback;
-                      }
+                      handleImageRetryAndFallback(e.currentTarget, assetUrl(item.url));
                     }}
                   />
                 )}
@@ -780,12 +798,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                     decoding="async"
                     className="max-w-full max-h-full w-auto h-auto object-contain shadow-2xl rounded-sm transition-transform duration-200 select-none"
                     onError={(e) => {
-                      const img = e.currentTarget;
-                      const fallback = assetUrl(currentItem.url);
-                      if (fallback && img.dataset.fallbackUrl !== fallback && img.src !== fallback) {
-                        img.dataset.fallbackUrl = fallback;
-                        img.src = fallback;
-                      }
+                      handleImageRetryAndFallback(e.currentTarget, assetUrl(currentItem.url));
                     }}
                   />
                 )}
@@ -857,12 +870,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                           decoding="async"
                           className="w-full h-full object-cover"
                           onError={(e) => {
-                            const img = e.currentTarget;
-                            const fallback = assetUrl(item.url);
-                            if (fallback && img.dataset.fallbackUrl !== fallback && img.src !== fallback) {
-                              img.dataset.fallbackUrl = fallback;
-                              img.src = fallback;
-                            }
+                            handleImageRetryAndFallback(e.currentTarget, assetUrl(item.url));
                           }}
                         />
                       )}

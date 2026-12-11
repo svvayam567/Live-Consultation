@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { PROJECT_COVER_MAP, type GalleryMediaItem } from './projectCoverSeed';
+import { fetchMediaCdnManifest, getCachedMediaCdnManifest } from './mediaCdn';
 
 const NAME_ALIASES: Record<string, string> = {
   'manasakunchum': 'manasakuncham',
@@ -236,20 +237,54 @@ export const useClientsData = () => {
 
     try {
       const apiEndpoint = `${PORTFOLIO_API_BASE}/api/portfolio/catalog${force ? '?refresh=true' : ''}`;
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      let lastErr: Error | null = null;
+      let data: CatalogApiResponse | null = null;
 
-      const res = await fetch(apiEndpoint, {
-        signal: controller.signal,
-        cache: 'no-cache'
-      });
-      clearTimeout(timeoutId);
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 20000);
+        try {
+          const res = await fetch(apiEndpoint, {
+            signal: controller.signal,
+            cache: 'no-cache'
+          });
+          clearTimeout(timeoutId);
 
-      if (!res.ok) {
-        throw new Error(`API returned status ${res.status}`);
+          if (!res.ok) {
+            const err = new Error(`API returned status ${res.status}`);
+            if (res.status >= 500 && attempt < 3) {
+              lastErr = err;
+              await new Promise((r) => setTimeout(r, attempt === 1 ? 500 : 1500));
+              continue;
+            }
+            throw err;
+          }
+
+          data = await res.json();
+          break;
+        } catch (attemptErr: any) {
+          clearTimeout(timeoutId);
+          lastErr = attemptErr;
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, attempt === 1 ? 500 : 1500));
+            continue;
+          }
+          throw attemptErr;
+        }
       }
 
-      const data: CatalogApiResponse = await res.json();
+      if (!data) {
+        throw lastErr || new Error('Catalog fetch failed');
+      }
+
+      // Ensure CDN manifest has a brief window to resolve before initial card paint
+      if (!getCachedMediaCdnManifest()) {
+        await Promise.race([
+          fetchMediaCdnManifest(false),
+          new Promise((r) => setTimeout(r, 250))
+        ]);
+      }
+
       if (isMounted) {
         if (Array.isArray(data.projects) && data.projects.length > 0) {
           const hydratedProjects = hydrateCatalogProjects(data.projects, PORTFOLIO_API_BASE);

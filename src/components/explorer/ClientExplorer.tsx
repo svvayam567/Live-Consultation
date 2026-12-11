@@ -4,7 +4,7 @@ import type { ClientProject } from '../../lib/clientsData';
 import { ProjectDetailModal } from './ProjectDetailModal';
 import type { SelectedReference } from '../../types/consultation';
 import { assetUrl, cn } from '../../lib/utils';
-import { resolveThumbnailUrl, useMediaCdnManifest } from '../../lib/mediaCdn';
+import { handleImageRetryAndFallback, resolveThumbnailUrl, useMediaCdnManifest } from '../../lib/mediaCdn';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { ViewToggle, type ViewMode } from '../ui/ViewToggle';
 import {
@@ -222,6 +222,21 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
         </div>
       </div>
 
+      {/* Non-blocking status notice when background revalidation fails while preserving existing cards */}
+      {error && clients.length > 0 && (
+        <div className="mb-4 px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50/80 text-amber-900 text-xs flex items-center justify-between gap-3">
+          <span className="font-sans">Live refresh is temporarily delayed — showing last verified catalog.</span>
+          <button
+            type="button"
+            onClick={refresh}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-amber-300 text-[11px] font-medium hover:bg-amber-100 cursor-pointer shrink-0"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
+
       {/* Projects List, Error State, Loading Skeletons, or Grid */}
       {error && clients.length === 0 ? (
         /* Error State with Retry Button */
@@ -313,15 +328,11 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                       decoding="async"
                       className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                       onError={(e) => {
-                        const img = e.currentTarget;
-                        if (fallbackHeroUrl && img.dataset.fallbackUrl !== fallbackHeroUrl && img.src !== fallbackHeroUrl) {
-                          img.dataset.fallbackUrl = fallbackHeroUrl;
-                          img.src = fallbackHeroUrl;
-                          return;
-                        }
-                        img.style.display = 'none';
-                        const ph = img.nextElementSibling as HTMLElement | null;
-                        if (ph) ph.style.display = 'flex';
+                        handleImageRetryAndFallback(e.currentTarget, fallbackHeroUrl, (img) => {
+                          img.style.display = 'none';
+                          const ph = img.nextElementSibling as HTMLElement | null;
+                          if (ph) ph.style.display = 'flex';
+                        });
                       }}
                     />
                   ) : null}
@@ -423,31 +434,13 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                   )}
                 </div>
 
-                {/* Card Body */}
-                <div className="p-5 flex-1 flex flex-col justify-between space-y-3 min-w-0">
-                  <div className="min-w-0">
-                    {/* Primary text: Project Name */}
-                    <h3 className="text-base font-serif font-semibold text-[#0A0A0A] group-hover:underline leading-snug break-words">
-                      {displayName}
-                    </h3>
+                {/* Card Body: Project Name + Compact Footer */}
+                <div className="p-4 flex-1 flex flex-col justify-between gap-2.5 min-w-0">
+                  <h3 className="text-base font-serif font-semibold text-[#0A0A0A] group-hover:underline leading-snug break-words">
+                    {displayName}
+                  </h3>
 
-                    {/* Secondary metadata: Structure Type & Dimensions */}
-                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px] text-[#5C5C5C] font-sans">
-                      {project.structureType && (
-                        <span className="font-medium text-[#0A0A0A]">{project.structureType}</span>
-                      )}
-                      {project.structureType && dimensionDisplay && <span>·</span>}
-                      {dimensionDisplay && (
-                        <span className="font-mono text-[10.5px] text-neutral-600">{dimensionDisplay}</span>
-                      )}
-                    </div>
-
-                    <p className="text-xs text-[#5C5C5C] line-clamp-2 mt-2 leading-relaxed font-sans">
-                      {project.desc}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-3 border-t border-[#ECECEC] text-xs font-sans">
+                  <div className="flex items-center justify-between pt-2.5 border-t border-[#ECECEC] text-xs font-sans">
                     <span className="text-[#737373] flex items-center gap-1.5 text-[11px]">
                       <Layers className="w-3.5 h-3.5 text-[#0E2A1C]" />
                       <span>
@@ -505,15 +498,11 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                         decoding="async"
                         className="w-full h-full object-cover"
                         onError={(e) => {
-                          const img = e.currentTarget;
-                          if (fallbackHeroUrl && img.dataset.fallbackUrl !== fallbackHeroUrl && img.src !== fallbackHeroUrl) {
-                            img.dataset.fallbackUrl = fallbackHeroUrl;
-                            img.src = fallbackHeroUrl;
-                            return;
-                          }
-                          img.style.display = 'none';
-                          const ph = img.nextElementSibling as HTMLElement | null;
-                          if (ph) ph.style.display = 'flex';
+                          handleImageRetryAndFallback(e.currentTarget, fallbackHeroUrl, (img) => {
+                            img.style.display = 'none';
+                            const ph = img.nextElementSibling as HTMLElement | null;
+                            if (ph) ph.style.display = 'flex';
+                          });
                         }}
                       />
                     ) : null}
