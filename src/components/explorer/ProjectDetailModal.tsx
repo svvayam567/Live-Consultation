@@ -19,16 +19,274 @@ import {
   Maximize2,
   X,
   Play,
+  Volume2,
   VolumeX,
+  ExternalLink,
   Image as ImageIcon
 } from 'lucide-react';
+
+declare global {
+  interface Window {
+    YT?: any;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+export function extractYouTubeVideoId(rawValue?: string | null): string {
+  if (!rawValue || typeof rawValue !== 'string') return '';
+  const trimmed = rawValue.trim();
+  if (!trimmed) return '';
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const u = new URL(withProto);
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    let candidate = '';
+    if (host === 'youtu.be') {
+      candidate = u.pathname.replace(/^\/+/, '').split('/')[0] || '';
+    } else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtube-nocookie.com') {
+      const vParam = u.searchParams.get('v');
+      if (vParam) {
+        candidate = vParam;
+      } else {
+        const segs = u.pathname.replace(/^\/+/, '').split('/');
+        if (segs.length >= 2 && (segs[0] === 'shorts' || segs[0] === 'embed' || segs[0] === 'live')) {
+          candidate = segs[1];
+        }
+      }
+    }
+    return /^[a-zA-Z0-9_-]{11}$/.test(candidate) ? candidate : '';
+  } catch {
+    return '';
+  }
+}
+
+let ytApiPromise: Promise<any> | null = null;
+
+function loadYouTubeIframeApi(): Promise<any> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('Window unavailable'));
+  }
+  if (window.YT && window.YT.Player) {
+    return Promise.resolve(window.YT);
+  }
+  if (ytApiPromise) {
+    return ytApiPromise;
+  }
+
+  ytApiPromise = new Promise((resolve, reject) => {
+    const prevReady = window.onYouTubeIframeAPIReady;
+    const timeoutId = window.setTimeout(() => {
+      ytApiPromise = null;
+      reject(new Error('YouTube Player API timed out'));
+    }, 20000);
+
+    window.onYouTubeIframeAPIReady = () => {
+      window.clearTimeout(timeoutId);
+      if (typeof prevReady === 'function') {
+        try { prevReady(); } catch {}
+      }
+      resolve(window.YT);
+    };
+
+    const existing = document.querySelector('script[src*="youtube.com/iframe_api"]');
+    if (!existing) {
+      const script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      script.onerror = () => {
+        window.clearTimeout(timeoutId);
+        ytApiPromise = null;
+        reject(new Error('Failed to load YouTube Player API'));
+      };
+      document.head.appendChild(script);
+    }
+  });
+
+  return ytApiPromise;
+}
+
+interface YouTubeSlidePlayerProps {
+  videoId: string;
+  rawUrl: string;
+  isFullscreen?: boolean;
+}
+
+const YouTubeSlidePlayer: React.FC<YouTubeSlidePlayerProps> = ({
+  videoId,
+  rawUrl,
+  isFullscreen = false
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const playerRef = useRef<any>(null);
+  const desiredMutedRef = useRef(true);
+  const [isMuted, setIsMuted] = useState(true);
+  const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    desiredMutedRef.current = true;
+    setIsMuted(true);
+    setHasError(false);
+
+    const mountContainer = containerRef.current;
+    if (!mountContainer) return;
+
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const embedParams = new URLSearchParams({
+      autoplay: '1',
+      mute: '1',
+      playsinline: '1',
+      rel: '0',
+      modestbranding: '1',
+      enablejsapi: '1'
+    });
+    if (origin) {
+      embedParams.set('origin', origin);
+    }
+    const embedSrc = `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${embedParams.toString()}`;
+
+    mountContainer.innerHTML = '';
+    const iframeEl = document.createElement('iframe');
+    iframeEl.src = embedSrc;
+    iframeEl.title = 'Project YouTube video';
+    iframeEl.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    iframeEl.allowFullscreen = true;
+    iframeEl.className = 'w-full h-full border-0';
+    mountContainer.appendChild(iframeEl);
+
+    loadYouTubeIframeApi()
+      .then((YT) => {
+        if (!active || !containerRef.current || !mountContainer.contains(iframeEl)) return;
+        const player = new YT.Player(iframeEl, {
+          events: {
+            onReady: (ev: any) => {
+              if (!active) return;
+              try {
+                if (desiredMutedRef.current) {
+                  ev.target.mute();
+                } else {
+                  ev.target.unMute();
+                  ev.target.setVolume(100);
+                }
+                ev.target.playVideo();
+              } catch {}
+            },
+            onError: () => {
+              if (active) setHasError(true);
+            }
+          }
+        });
+        playerRef.current = player;
+      })
+      .catch(() => {
+        // Keep the direct iframe interactive if the JS controller times out
+      });
+
+    return () => {
+      active = false;
+      try {
+        playerRef.current?.pauseVideo?.();
+        playerRef.current?.destroy?.();
+      } catch {}
+      playerRef.current = null;
+      if (containerRef.current) {
+        containerRef.current.innerHTML = '';
+      }
+    };
+  }, [videoId]);
+
+  const handleEnableAudio = () => {
+    desiredMutedRef.current = false;
+    setIsMuted(false);
+    try {
+      playerRef.current?.unMute?.();
+      playerRef.current?.setVolume?.(100);
+      playerRef.current?.playVideo?.();
+    } catch {}
+  };
+
+  const handleMuteAudio = () => {
+    desiredMutedRef.current = true;
+    setIsMuted(true);
+    try {
+      playerRef.current?.mute?.();
+    } catch {}
+  };
+
+  if (hasError) {
+    return (
+      <div className="flex flex-col items-center justify-center text-center p-6 rounded-xl bg-neutral-900/90 border border-neutral-700 max-w-md space-y-3">
+        <p className="text-sm font-serif text-white font-medium">
+          Embedded playback is unavailable for this YouTube video
+        </p>
+        <p className="text-xs text-neutral-400 font-sans">
+          The video may have embedding disabled or an invalid link.
+        </p>
+        {rawUrl && (
+          <a
+            href={rawUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-black text-xs font-medium hover:bg-neutral-200 transition-colors"
+          >
+            <span>Open on YouTube</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col items-center justify-center w-full px-12 sm:px-14">
+      <div
+        className={cn(
+          "w-full rounded-lg overflow-hidden bg-black border border-white/10 shadow-2xl",
+          isFullscreen ? "max-w-4xl h-[68vh]" : "max-w-3xl h-[50vh]"
+        )}
+      >
+        <div ref={containerRef} className="w-full h-full" />
+      </div>
+
+      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-3">
+        {isMuted ? (
+          <button
+            type="button"
+            onClick={handleEnableAudio}
+            data-youtube-audio-btn="enable"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-400 hover:bg-amber-300 text-black text-xs font-sans font-semibold shadow-md transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-white"
+          >
+            <Volume2 className="w-3.5 h-3.5" />
+            <span>Enable audio</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleMuteAudio}
+            data-youtube-audio-btn="mute"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white border border-white/20 text-xs font-sans font-medium shadow-md transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-400"
+          >
+            <VolumeX className="w-3.5 h-3.5 text-amber-300" />
+            <span>Mute audio</span>
+          </button>
+        )}
+
+        <span className="text-[11px] text-neutral-400 font-mono">
+          {isMuted ? 'YouTube started muted · Click Enable audio for sound' : 'YouTube audio enabled'}
+        </span>
+      </div>
+    </div>
+  );
+};
 
 export interface GalleryMediaItem {
   id?: string;
   name?: string;
-  type: 'image' | 'video';
+  type: 'image' | 'video' | 'youtube';
   mimeType?: string;
   url: string;
+  youtubeId?: string;
   isSubfolder?: boolean;
   subfolder?: string | null;
 }
@@ -175,14 +433,15 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
     return parts.join(' · ');
   }, [project]);
 
-  // Derive continuous ordered gallery media: overview first, photos in order, videos after
+  // Derive continuous ordered gallery media: overview first, Drive photos/videos in natural order, YouTube slide last
   const galleryItems: GalleryMediaItem[] = React.useMemo(() => {
     if (!project) return [];
+    let base: GalleryMediaItem[] = [];
+
     if (liveGalleryItems && liveGalleryItems.length > 0) {
-      return liveGalleryItems;
-    }
-    if (Array.isArray(project.media) && project.media.length > 0) {
-      return project.media.map((m: any) => ({
+      base = liveGalleryItems;
+    } else if (Array.isArray(project.media) && project.media.length > 0) {
+      base = project.media.map((m: any) => ({
         id: m.id,
         name: m.name,
         type: m.type || (/\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(m.name || '') ? 'video' : 'image'),
@@ -194,9 +453,8 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
         isSubfolder: m.isSubfolder || false,
         subfolder: m.subfolder || null
       }));
-    }
-    if (Array.isArray(project.images) && project.images.length > 0) {
-      return project.images.map((imgUrl) => {
+    } else if (Array.isArray(project.images) && project.images.length > 0) {
+      base = project.images.map((imgUrl) => {
         const isVid = /\.(mp4|mov|webm|m4v|mkv|avi)(\?.*)?$/i.test(imgUrl);
         return {
           url: imgUrl,
@@ -204,18 +462,36 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
           mimeType: isVid ? 'video/mp4' : 'image/jpeg'
         };
       });
-    }
-    if (Array.isArray(project.stages) && project.stages.length > 0) {
+    } else if (Array.isArray(project.stages) && project.stages.length > 0) {
       const flattened = project.stages.flatMap((s) => s.images || []);
       if (flattened.length > 0) {
-        return flattened.map(imgUrl => ({
+        base = flattened.map(imgUrl => ({
           url: imgUrl,
           type: 'image',
           mimeType: 'image/jpeg'
         }));
       }
+    } else if (project.heroImg) {
+      base = [{ url: project.heroImg, type: 'image', mimeType: 'image/jpeg' }];
     }
-    return project.heroImg ? [{ url: project.heroImg, type: 'image', mimeType: 'image/jpeg' }] : [];
+
+    const ytId = extractYouTubeVideoId(project.youtubeVideoId || project.youtubeUrl);
+    if (!ytId) return base;
+
+    const alreadyAppended = base.some((item) => item.type === 'youtube' && item.youtubeId === ytId);
+    if (alreadyAppended) return base;
+
+    return [
+      ...base,
+      {
+        id: `yt-${ytId}`,
+        name: 'YouTube Video',
+        type: 'youtube',
+        mimeType: 'video/youtube',
+        url: project.youtubeUrl || `https://www.youtube.com/watch?v=${ytId}`,
+        youtubeId: ytId
+      }
+    ];
   }, [project, liveGalleryItems]);
 
   const totalItems = galleryItems.length;
@@ -509,6 +785,12 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                   Video (Silent)
                 </span>
               )}
+              {currentItem?.type === 'youtube' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/20 text-red-300 text-[10px] font-mono font-medium">
+                  <Play className="w-3 h-3 fill-current" />
+                  YouTube
+                </span>
+              )}
               {currentItem?.subfolder && (
                 <span className="text-neutral-500 text-[10px]">
                   ({currentItem.subfolder})
@@ -533,8 +815,17 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
         {/* Main Stage: Continuous Photo Gallery & Inline Video Player */}
         <div className="flex-1 bg-black relative flex flex-col items-center justify-center p-4 min-h-[50vh] select-none">
           {hasItems && currentItem ? (
-            <div className="relative max-w-full max-h-[60vh] flex items-center justify-center">
-              {currentItem.type === 'video' ? (
+            <div className={cn(
+              "relative flex items-center justify-center",
+              currentItem.type === 'youtube' ? "w-full max-w-4xl" : "max-w-full max-h-[60vh]"
+            )}>
+              {currentItem.type === 'youtube' && currentItem.youtubeId && !isFullscreen ? (
+                <YouTubeSlidePlayer
+                  key={`yt-inline-${project.id}-${currentItem.youtubeId}`}
+                  videoId={currentItem.youtubeId}
+                  rawUrl={currentItem.url}
+                />
+              ) : currentItem.type === 'video' ? (
                 <div className="relative flex flex-col items-center justify-center max-w-full">
                   <video
                     ref={videoRef}
@@ -647,7 +938,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                 key={i}
                 type="button"
                 onClick={() => setSelectedImageIndex(i)}
-                aria-label={`Go to ${item.type === 'video' ? 'video' : 'photo'} ${i + 1}`}
+                aria-label={`Go to ${item.type === 'youtube' ? 'YouTube video' : item.type === 'video' ? 'video' : 'photo'} ${i + 1}`}
                 className={cn(
                   "w-12 h-12 rounded-[8px] overflow-hidden border transition-all shrink-0 cursor-pointer focus:outline-none relative group",
                   i === safeIndex
@@ -655,7 +946,12 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                     : "border-transparent opacity-50 hover:opacity-100"
                 )}
               >
-                {item.type === 'video' ? (
+                {item.type === 'youtube' ? (
+                  <div className="w-full h-full bg-neutral-900 border border-red-500/40 flex flex-col items-center justify-center text-red-400 group-hover:text-red-300">
+                    <Play className="w-4 h-4 fill-current" />
+                    <span className="text-[7px] font-mono tracking-wider font-semibold text-neutral-200 mt-0.5">YOUTUBE</span>
+                  </div>
+                ) : item.type === 'video' ? (
                   <div className="w-full h-full bg-neutral-900 border border-neutral-700 flex flex-col items-center justify-center text-amber-400 group-hover:text-amber-300">
                     <Play className="w-4 h-4 fill-current" />
                     <span className="text-[7.5px] font-mono tracking-wider font-semibold text-neutral-300 mt-0.5">VIDEO</span>
@@ -732,6 +1028,9 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                     {currentItem.type === 'video' && (
                       <span className="text-[10px] text-amber-300 bg-amber-400/20 px-1.5 py-0.5 rounded font-mono">Silent Video</span>
                     )}
+                    {currentItem.type === 'youtube' && (
+                      <span className="text-[10px] text-red-300 bg-red-500/20 px-1.5 py-0.5 rounded font-mono">YouTube</span>
+                    )}
                   </span>
 
                   <button
@@ -749,7 +1048,14 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
 
               {/* Row 2: Center Media Display */}
               <main className="flex-1 min-h-0 relative flex items-center justify-center p-3 sm:p-6 overflow-hidden">
-                {currentItem.type === 'video' ? (
+                {currentItem.type === 'youtube' && currentItem.youtubeId ? (
+                  <YouTubeSlidePlayer
+                    key={`yt-fs-${project.id}-${currentItem.youtubeId}`}
+                    videoId={currentItem.youtubeId}
+                    rawUrl={currentItem.url}
+                    isFullscreen
+                  />
+                ) : currentItem.type === 'video' ? (
                   <div className="relative flex flex-col items-center justify-center max-w-full max-h-full">
                     <video
                       ref={fullscreenVideoRef}
@@ -849,7 +1155,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                       key={i}
                       type="button"
                       onClick={() => setSelectedImageIndex(i)}
-                      aria-label={`Go to ${item.type === 'video' ? 'video' : 'photo'} ${i + 1}`}
+                      aria-label={`Go to ${item.type === 'youtube' ? 'YouTube video' : item.type === 'video' ? 'video' : 'photo'} ${i + 1}`}
                       className={cn(
                         "w-12 h-12 rounded-[6px] overflow-hidden border transition-all shrink-0 cursor-pointer focus:outline-none relative group",
                         i === safeIndex
@@ -857,7 +1163,12 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                           : "border-transparent opacity-40 hover:opacity-100"
                       )}
                     >
-                      {item.type === 'video' ? (
+                      {item.type === 'youtube' ? (
+                        <div className="w-full h-full bg-neutral-900 border border-red-500/40 flex flex-col items-center justify-center text-red-400 group-hover:text-red-300">
+                          <Play className="w-4 h-4 fill-current" />
+                          <span className="text-[7px] font-mono tracking-wider font-semibold text-neutral-200 mt-0.5">YOUTUBE</span>
+                        </div>
+                      ) : item.type === 'video' ? (
                         <div className="w-full h-full bg-neutral-900 border border-neutral-700 flex flex-col items-center justify-center text-amber-400 group-hover:text-amber-300">
                           <Play className="w-4 h-4 fill-current" />
                           <span className="text-[7.5px] font-mono tracking-wider font-semibold text-neutral-300 mt-0.5">VIDEO</span>

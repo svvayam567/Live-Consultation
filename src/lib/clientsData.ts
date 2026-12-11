@@ -124,6 +124,8 @@ function hydrateCatalogProjects(projects: ClientProject[], apiBase: string): Cli
       photoCount: priority === 3 ? 0 : photoCount,
       videoCount,
       totalMediaCount,
+      youtubeUrl: p.youtubeUrl || '',
+      youtubeVideoId: p.youtubeVideoId || '',
       accessError: p.accessError || seed?.accessError || null
     };
   });
@@ -190,6 +192,8 @@ export interface ClientProject {
   accessError?: string | null;
   stages: ProjectStage[];
   driveFolderId?: string;
+  youtubeUrl?: string;
+  youtubeVideoId?: string;
   is_published?: boolean;
 }
 

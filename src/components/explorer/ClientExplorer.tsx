@@ -578,7 +578,7 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
 
       {/* Project Detail Modal */}
       <ProjectDetailModal
-        project={activeProject}
+        project={activeProject ? (clients.find((c) => c.id === activeProject.id) || activeProject) : null}
         isOpen={!!activeProject}
         onClose={() => setActiveProject(null)}
         selectionMode={selectionMode}
