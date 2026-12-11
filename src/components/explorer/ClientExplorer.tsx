@@ -12,7 +12,6 @@ import {
   MapPin,
   Check,
   Plus,
-  Layers,
   ArrowUpRight,
   Image as ImageIcon,
   Building2,
@@ -301,7 +300,6 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
             const heroUrl = project.heroImg ? resolveThumbnailUrl(project.heroImg, cdnManifest) : '';
             const picked = fallbackHeroUrl ? (isSelected(fallbackHeroUrl) || isSelected(heroUrl)) : false;
             const displayName = project.name || 'Sanctum';
-            const imageCount = project.totalMediaCount || (project.images ? project.images.length : (project.stages?.length || 0));
             const dimensionDisplay = project.dimensions || project.size;
             const tierBadge = project.designDetail || project.sizeLabel;
             const priceDisplay = project.displayPrice ? project.displayPrice.trim() : '';
@@ -385,36 +383,18 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                     )}
                   </div>
 
-                  {/* Bottom Image Overlay Details (Location, Price & Dimensions) */}
-                  <div className="absolute bottom-3 left-3 right-3 text-white pointer-events-none flex items-end justify-between gap-2 text-[11px] font-sans">
-                    {project.location ? (
+                  {/* Bottom Image Overlay Details (Location only) */}
+                  {project.location && (
+                    <div className="absolute bottom-3 left-3 right-3 text-white pointer-events-none flex items-center text-[11px] font-sans">
                       <div className={cn(
-                        "flex items-center space-x-1 min-w-0 flex-1 pb-0.5",
+                        "flex items-center space-x-1 min-w-0",
                         heroUrl ? "text-white/90" : "text-neutral-600"
                       )}>
                         <MapPin className={cn("w-3.5 h-3.5 shrink-0", heroUrl ? "text-emerald-300" : "text-[#0E2A1C]")} />
                         <span className="truncate">{project.location}</span>
                       </div>
-                    ) : <div />}
-
-                    {(priceDisplay || dimensionDisplay) && (
-                      <div className="flex flex-col items-end gap-1.5 shrink-0 max-w-[65%] sm:max-w-[60%]">
-                        {priceDisplay && (
-                          <span
-                            data-price-badge="true"
-                            className="font-mono text-[10px] sm:text-[11px] font-medium tracking-wide px-2.5 py-0.5 rounded-full bg-[#134E2E]/95 text-white border border-emerald-300/35 shadow-xs truncate max-w-full select-none pointer-events-none"
-                          >
-                            {priceDisplay}
-                          </span>
-                        )}
-                        {dimensionDisplay && (
-                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-xs text-white/90 shrink-0 border border-white/10 truncate max-w-full">
-                            {dimensionDisplay}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
 
                   {/* Selection Mode Quick-Pick Overlay Button */}
                   {selectionMode && heroUrl && (
@@ -434,27 +414,32 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                   )}
                 </div>
 
-                {/* Card Body: Project Name + Compact Footer */}
-                <div className="p-4 flex-1 flex flex-col justify-between gap-2.5 min-w-0">
-                  <h3 className="text-base font-serif font-semibold text-[#0A0A0A] group-hover:underline leading-snug break-words">
-                    {displayName}
-                  </h3>
-
-                  <div className="flex items-center justify-between pt-2.5 border-t border-[#ECECEC] text-xs font-sans">
-                    <span className="text-[#737373] flex items-center gap-1.5 text-[11px]">
-                      <Layers className="w-3.5 h-3.5 text-[#0E2A1C]" />
-                      <span>
-                        {imageCount > 0 ? (
-                          project.videoCount && project.videoCount > 0 ? (
-                            `${(project.images?.length || imageCount - project.videoCount)} Photos · ${project.videoCount} ${project.videoCount === 1 ? 'Video' : 'Videos'}`
-                          ) : (
-                            `${imageCount} ${imageCount === 1 ? 'Image' : 'Images'}`
-                          )
-                        ) : 'In curation'}
+                {/* Card Body: Name + Price row, Dimensions + View sanctum footer */}
+                <div className="p-4 flex-1 flex flex-col justify-between gap-3 min-w-0">
+                  <div className="flex items-start justify-between gap-2.5 min-w-0">
+                    <h3 className="text-base font-serif font-semibold text-[#0A0A0A] group-hover:underline leading-snug break-words min-w-0 flex-1">
+                      {displayName}
+                    </h3>
+                    {priceDisplay && (
+                      <span
+                        data-price-badge="true"
+                        className="font-mono text-[10.5px] sm:text-[11px] font-medium tracking-wide px-2.5 py-0.5 rounded-full bg-[#134E2E] text-white border border-emerald-300/35 shadow-xs shrink-0 whitespace-nowrap select-none pointer-events-none mt-0.5"
+                      >
+                        {priceDisplay}
                       </span>
-                    </span>
+                    )}
+                  </div>
 
-                    <span className="text-[11px] font-medium text-[#0A0A0A] flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
+                  <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#ECECEC] text-xs font-sans min-w-0">
+                    {dimensionDisplay ? (
+                      <span className="font-mono text-[11px] text-[#5C5C5C] truncate min-w-0">
+                        {dimensionDisplay}
+                      </span>
+                    ) : (
+                      <span />
+                    )}
+
+                    <span className="text-[11px] font-medium text-[#0A0A0A] flex items-center gap-1 shrink-0 whitespace-nowrap group-hover:translate-x-0.5 transition-transform">
                       View sanctum <ArrowUpRight className="w-3 h-3 text-[#0E2A1C]" />
                     </span>
                   </div>
@@ -471,7 +456,6 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
             const heroUrl = project.heroImg ? resolveThumbnailUrl(project.heroImg, cdnManifest) : '';
             const picked = fallbackHeroUrl ? (isSelected(fallbackHeroUrl) || isSelected(heroUrl)) : false;
             const displayName = project.name || 'Sanctum';
-            const imageCount = project.totalMediaCount || (project.images ? project.images.length : (project.stages?.length || 0));
             const dimensionDisplay = project.dimensions || project.size;
             const tierBadge = project.designDetail || project.sizeLabel;
             const priceDisplay = project.displayPrice ? project.displayPrice.trim() : '';
@@ -565,15 +549,8 @@ export const ClientExplorer: React.FC<ClientExplorerProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#ECECEC]">
-                  <span className="text-[11px] text-[#737373] font-sans flex items-center gap-1">
-                    <Layers className="w-3.5 h-3.5 text-[#0E2A1C]" />
-                    {imageCount > 0 ? (
-                      project.videoCount && project.videoCount > 0 ? (
-                        `${(project.images?.length || imageCount - project.videoCount)} Photos · ${project.videoCount} ${project.videoCount === 1 ? 'Video' : 'Videos'}`
-                      ) : (
-                        `${imageCount} ${imageCount === 1 ? 'Image' : 'Images'}`
-                      )
-                    ) : 'In curation'}
+                  <span className="text-[11px] font-medium text-[#0A0A0A] flex items-center gap-1 whitespace-nowrap group-hover:translate-x-0.5 transition-transform">
+                    View sanctum <ArrowUpRight className="w-3 h-3 text-[#0E2A1C]" />
                   </span>
 
                   {selectionMode && heroUrl && (
